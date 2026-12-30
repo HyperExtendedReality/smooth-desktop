@@ -163,8 +163,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             true
         }),
         SETVERSION => at.map(|i| {
+            let changed = list[i].version != r.version;
             list[i].version = r.version;
-            false
+            changed
         }),
         ADD | MODIFY => {
             if r.what == MODIFY && at.is_none() {
@@ -555,7 +556,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
                         Some(changed) => {
                             // Told that there is no such icon, many programs add it anew, and then we know all of it.
-                            let half = r.what == MODIFY && host.icons.iter().any(|i| i.stand_in.is_some() && i.hwnd == r.hwnd && i.uid == r.uid);
+                            let guid = if r.flags & NIF_GUID.0 != 0 && r.guid != 0 { r.guid } else { 0 };
+                            let half = r.what == MODIFY && host.icons.iter().any(|i| i.stand_in.is_some() && i.matches(guid, r.hwnd, r.uid));
                             ok = LRESULT(!half as isize);
                             if changed {
                                 events.push((host.post.clone(), Event::Icons(host.icons.clone())));
@@ -709,6 +711,14 @@ pub enum Click {
     Middle,
 }
 
+fn message_args(version: u32, uid: u32, x: i32, y: i32, msg: u32) -> (usize, isize) {
+    if version >= 4 {
+        (((y as u16 as usize) << 16) | x as u16 as usize, ((uid << 16) | msg) as isize)
+    } else {
+        (uid as usize, msg as isize)
+    }
+}
+
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
 pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
     unsafe {
@@ -716,12 +726,9 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
             return;
         }
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
-        let _ = AllowSetForegroundWindow(pid);
-        let modern = i.version >= 4;
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let send = |msg: u32| {
-            let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };
+            let (w, l) = message_args(i.version, i.uid, x, y, msg);
             let _ = SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l));
         };
         send(WM_MOUSEMOVE);
@@ -788,6 +795,32 @@ mod tests {
         assert_eq!(go(&mut l, wire(MODIFY, 7, 4, "Zażółć")), Some(false), "same tip, nothing to redraw");
         assert_eq!(go(&mut l, wire(DELETE, 7, 0, "")), Some(true));
         assert!(l.is_empty());
+    }
+    #[test]
+    fn setversion_reports_change_for_modern_icons() {
+        let mut l = vec![];
+        let go = |l: &mut Vec<Icon>, b: Vec<u8>| apply(l, &parse(&b).unwrap(), |_| None, drop);
+        let set_ver = |uid: u32, ver: u32| {
+            let mut b = wire(SETVERSION, uid, 0, "");
+            b[8 + 800..8 + 804].copy_from_slice(&ver.to_le_bytes());
+            b
+        };
+        assert_eq!(go(&mut l, set_ver(7, 4)), None);
+        assert_eq!(go(&mut l, wire(ADD, 7, NIF_MESSAGE.0, "app")), Some(true));
+        assert_eq!(l[0].version, 0);
+        assert_eq!(go(&mut l, set_ver(7, 4)), Some(true));
+        assert_eq!(l[0].version, 4);
+        assert_eq!(go(&mut l, set_ver(7, 4)), Some(false));
+        assert_eq!(go(&mut l, set_ver(7, 3)), Some(true));
+        assert_eq!(l[0].version, 3);
+    }
+    #[test]
+    fn message_args_encodes_legacy_and_v4_coordinates() {
+        assert_eq!(message_args(0, 7, -300, 1030, WM_RBUTTONUP), (7, WM_RBUTTONUP as isize));
+        assert_eq!(message_args(3, 7, -300, 1030, WM_CONTEXTMENU), (7, WM_CONTEXTMENU as isize));
+        let (w, l) = message_args(4, 7, -300, 1030, WM_CONTEXTMENU);
+        assert_eq!(((w & 0xffff) as i16, ((w >> 16) & 0xffff) as i16), (-300, 1030));
+        assert_eq!(((l as u32 & 0xffff), (l as u32) >> 16), (WM_CONTEXTMENU, 7));
     }
     /// As Proton VPN does it: the window comes with the icon and is left out afterwards.
     #[test]

@@ -637,6 +637,9 @@ impl App {
         self.dirty |= topic::NOTES;
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
+        if closes_panel_on_tray_click(at.slot, self.panel()) {
+            self.close(false);
+        }
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
             let point = |x: f32, y: f32| (screen.m.x + (x * screen.scale).round() as i32, screen.m.y + (y * screen.scale).round() as i32);
@@ -766,5 +769,26 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+fn closes_panel_on_tray_click(slot: Slot, panel: Option<&What>) -> bool {
+    slot == Slot::Bar(Island::Tray)
+        && panel.is_some_and(|p| !matches!(p, What::Quick(Quick::Main) | What::Settings(_) | What::Welcome(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closes_panel_on_tray_click_preserves_quick_settings() {
+        assert!(!closes_panel_on_tray_click(Slot::Bar(Island::Status), Some(&What::Quick(Quick::Main))));
+        assert!(!closes_panel_on_tray_click(Slot::Pop, Some(&What::Quick(Quick::Main))));
+        assert!(!closes_panel_on_tray_click(Slot::Bar(Island::Tray), Some(&What::Quick(Quick::Main))));
+        assert!(!closes_panel_on_tray_click(Slot::Bar(Island::Tray), Some(&What::Settings(Page::General))));
+        assert!(!closes_panel_on_tray_click(Slot::Bar(Island::Tray), Some(&What::Welcome(0))));
+        assert!(closes_panel_on_tray_click(Slot::Bar(Island::Tray), Some(&What::Start)));
+        assert!(!closes_panel_on_tray_click(Slot::Bar(Island::Tray), None));
     }
 }

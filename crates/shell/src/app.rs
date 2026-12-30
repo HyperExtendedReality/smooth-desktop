@@ -101,6 +101,8 @@ struct TrayMenu {
     window: isize,
     pid: u32,
     input: isize,
+    /// Foreground window before a bar-icon handoff took focus, so we can give it back if needed.
+    before: isize,
     focus: MenuFocus,
 }
 
@@ -952,6 +954,9 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
+            if self.tray_menu.is_some() {
+                self.tray_foreground(false);
+            }
             for s in &self.screens {
                 // A tray app's own popup must be free to appear over Quick settings.
                 if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
@@ -2148,12 +2153,22 @@ impl App {
             return;
         }
         let panel = self.tray_in_panel();
-        if panel && wins::foreground() != input {
+        let front = wins::foreground();
+        let before = if panel {
+            0
+        } else if let Some(prev) = self.tray_menu.as_ref().filter(|m| m.before != 0) {
+            prev.before
+        } else if front != 0 && !self.screens.iter().any(|s| s.input == front) {
+            front
+        } else {
+            0
+        };
+        if front != input {
             win::focus(input);
         }
-        self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });
-        // On the bar nothing waits to be closed, so a slow program may take its time.
-        self.later(Tick::TrayMenu, if panel { 500 } else { 3000 });
+        self.tray_menu = Some(TrayMenu { window, pid, input, before, focus: MenuFocus::Waiting });
+        // Wait long enough for slow apps without leaving the hidden bar focused indefinitely.
+        self.later(Tick::TrayMenu, if panel { 1000 } else { 1500 });
     }
 
     pub fn resume_tray_input(&mut self, input: isize) {
@@ -2174,9 +2189,16 @@ impl App {
     fn tray_foreground(&mut self, settled: bool) {
         let Some(menu) = &mut self.tray_menu else { return };
         let front = wins::foreground();
+        let front_pid = wins::pid(util::hwnd(front));
         let foreground = if front == menu.input {
             Foreground::Panel
-        } else if wins::pid(util::hwnd(front)) == menu.pid {
+        } else if front_pid == menu.pid {
+            Foreground::Owner
+        } else if menu.focus == MenuFocus::Waiting
+            && front_pid != 0
+            && util::process_path(front_pid).is_some_and(|p| util::process_path(menu.pid).as_deref() == Some(p.as_str()))
+        {
+            menu.pid = front_pid;
             Foreground::Owner
         } else {
             Foreground::Elsewhere
@@ -2188,13 +2210,21 @@ impl App {
                 self.cancel(Tick::TrayMenu);
             }
             tray_menu::Action::WaitForExit => self.later(Tick::TrayMenu, 120),
-            tray_menu::Action::Clear => self.clear_tray_menu(),
+            tray_menu::Action::Clear => {
+                let (input, before) = (menu.input, menu.before);
+                self.clear_tray_menu();
+                if !self.tray_in_panel() && before != 0 && wins::foreground() == input && wins::exists(before) {
+                    wins::front(before);
+                }
+            }
             tray_menu::Action::Close => self.close(false),
             tray_menu::Action::Restore => {
-                let input = menu.input;
+                let (input, before) = (menu.input, menu.before);
                 self.clear_tray_menu();
                 if self.tray_in_panel() {
                     win::focus(input);
+                } else if before != 0 && wins::foreground() == input && wins::exists(before) {
+                    wins::front(before);
                 }
             }
         }
@@ -2220,7 +2250,7 @@ impl App {
                 }
                 drop(icons);
                 // Out of sight it can change without anything being painted.
-                let seen = |t: &tray::Icon| self.shown.panel.is_some() || self.shown.tip.is_some() || self.st.cfg.bar.tray_pins.contains(&t.pin_key);
+                let seen = |t: &tray::Icon| self.shown.panel.is_some() || self.shown.tip.is_some() || self.st.cfg.bar.all_tray_icons || self.st.cfg.bar.tray_pins.contains(&t.pin_key);
                 let news = v.len() != self.st.tray.len() || v.iter().zip(&self.st.tray).any(|(a, b)| a != b && (seen(a) || a.available() != b.available() || a.pin_key != b.pin_key));
                 self.st.tray = v;
                 if news {

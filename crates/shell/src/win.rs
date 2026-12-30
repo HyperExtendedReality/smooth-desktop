@@ -177,11 +177,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Left, sx, sy));
             }
-            WM_RBUTTONDOWN => {
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Right, sx, sy));
             }
-            WM_MBUTTONDOWN => {
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Middle, sx, sy));
             }

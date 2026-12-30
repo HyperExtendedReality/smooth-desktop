@@ -27,6 +27,7 @@ pub enum Grab {
         slot: Slot,
         place: Place,
         label: String,
+        tray_key: Option<String>,
         button: Button,
         x: f32,
         y: f32,
@@ -414,7 +415,11 @@ impl App {
                     self.act(Act::TimerPick(*by), at);
                     self.after(Tick::Repeat, 400);
                 }
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: if slot == Slot::Bar(Island::Apps) && ((x - r.x).min(r.right() - x) <= 6.0
+                let tray_key = match spot.act {
+                    Act::Tray(i) => self.st.tray.get(i).map(|t| t.pin_key.clone()),
+                    _ => None,
+                };
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), tray_key, button, x, y, drag: if slot == Slot::Bar(Island::Apps) && ((x - r.x).min(r.right() - x) <= 6.0
                     || (y - r.y).min(r.bottom() - y) <= 7.0 || win::held(VK_SHIFT)) {
                     None
                 } else { spot.drag.clone() }, take: spot.take }
@@ -467,13 +472,17 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, tray_key, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
+                let actual_tray = match spot.act {
+                    Act::Tray(i) => self.st.tray.get(i).map(|t| t.pin_key.as_str()),
+                    _ => None,
+                };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
+                if hit != Some((slot, Some(place))) || !same_press_target(&label, tray_key.as_deref(), &spot.label, actual_tray) {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -1427,6 +1436,13 @@ impl App {
     }
 }
 
+fn same_press_target(expected_label: &str, expected_tray: Option<&str>, actual_label: &str, actual_tray: Option<&str>) -> bool {
+    match expected_tray {
+        Some(key) => actual_tray == Some(key),
+        None => actual_label == expected_label,
+    }
+}
+
 fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
@@ -1494,5 +1510,14 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+
+    #[test]
+    fn tray_press_target_survives_tooltip_updates() {
+        assert!(same_press_target("CPU 10%", Some("app:tasks:1"), "CPU 14%", Some("app:tasks:1")));
+        assert!(!same_press_target("CPU 10%", Some("app:tasks:1"), "CPU 10%", Some("app:other:1")));
+        assert!(!same_press_target("CPU 10%", Some("app:tasks:1"), "CPU 10%", None));
+        assert!(same_press_target("Wi-Fi", None, "Wi-Fi", None));
+        assert!(!same_press_target("Wi-Fi", None, "Bluetooth", None));
     }
 }
